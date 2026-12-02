@@ -1,7 +1,12 @@
 # Kundali & Vastu spin wheel
 
-    npm ci && npm run build && npm start
+Set in `.env.local` (and in the Vercel project settings):
 
-- Set `ADMIN_PASSWORD` (see `.env.local` locally); it protects `/edit`.
-- Options and the spin record are saved in `data/`. Host on a server with a
-  persistent disk and a single Node process, not on serverless (e.g. Vercel).
+- `DATABASE_URL`: Postgres connection string (Neon: use the pooled one)
+- `ADMIN_PASSWORD`: protects `/edit`
+
+Then:
+
+    npm ci
+    npm run db:setup
+    npm run build && npm start

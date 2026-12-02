@@ -1,38 +1,43 @@
 import { randomInt } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { Pool } from "pg";
 import { type Config, DEFAULTS, RARE_EVERY } from "./prizes";
 
-const DIR = join(process.cwd(), "data");
-const LOG = join(DIR, "spins.csv");
-const CONFIG = join(DIR, "options.json");
+const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 3 });
+// An idle connection dropped by the server must not crash the process.
+pool.on("error", (e) => console.error("Idle database connection lost:", e.message));
 
-export function readConfig(): Config {
-  return existsSync(CONFIG) ? JSON.parse(readFileSync(CONFIG, "utf8")) : DEFAULTS;
+export async function readConfig(): Promise<Config> {
+  const { rows } = await pool.query("select config from wheel where id = 1");
+  return rows[0]?.config ?? DEFAULTS;
 }
 
-export function writeConfig(config: Config) {
-  mkdirSync(DIR, { recursive: true });
-  writeFileSync(`${CONFIG}.tmp`, JSON.stringify(config, null, 2));
-  renameSync(`${CONFIG}.tmp`, CONFIG);
+export async function writeConfig(config: Config) {
+  const { rowCount } = await pool.query("update wheel set config = $1 where id = 1", [JSON.stringify(config)]);
+  if (!rowCount) throw new Error("Run npm run db:setup first");
 }
 
-// One line per spin is both the counter and the record. Read + append is
-// synchronous, so simultaneous requests to this process cannot share a number.
-export function recordSpin() {
-  const { prizes } = readConfig();
-  const rare = prizes.flatMap((p, i) => (p.rare ? [i] : []));
-  const regular = prizes.flatMap((p, i) => (p.rare ? [] : [i]));
-
-  mkdirSync(DIR, { recursive: true });
-  const done = existsSync(LOG) ? readFileSync(LOG, "utf8").split("\n").length - 1 : 0;
-  const spin = done + 1;
-  const index =
-    rare.length && spin % RARE_EVERY === 0
-      ? rare[(spin / RARE_EVERY - 1) % rare.length] // rare prizes take turns
-      : regular[randomInt(regular.length)];
-  const { big, lines } = prizes[index];
-  const text = `${big} ${lines.join(" ")}`.replaceAll('"', '""');
-  appendFileSync(LOG, `${spin},${new Date().toISOString()},"${text}"\n`);
-  return { index, prizes };
+export async function recordSpin() {
+  const db = await pool.connect();
+  try {
+    await db.query("begin");
+    // The row lock gives simultaneous spins different numbers.
+    const { rows } = await db.query("update wheel set spins = spins + 1 where id = 1 returning spins, config");
+    const spin: number = rows[0].spins;
+    const { prizes }: Config = rows[0].config ?? DEFAULTS;
+    const rare = prizes.flatMap((p, i) => (p.rare ? [i] : []));
+    const regular = prizes.flatMap((p, i) => (p.rare ? [] : [i]));
+    const index =
+      rare.length && spin % RARE_EVERY === 0
+        ? rare[(spin / RARE_EVERY - 1) % rare.length] // rare prizes take turns
+        : regular[randomInt(regular.length)];
+    const { big, lines } = prizes[index];
+    await db.query("insert into spins (spin, prize) values ($1, $2)", [spin, `${big} ${lines.join(" ")}`]);
+    await db.query("commit");
+    return { index, prizes };
+  } catch (e) {
+    await db.query("rollback").catch(() => {});
+    throw e;
+  } finally {
+    db.release();
+  }
 }

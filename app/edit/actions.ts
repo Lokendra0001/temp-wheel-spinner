@@ -15,7 +15,7 @@ function denied(password: string) {
 
 export async function load(password: string): Promise<{ config: Config } | { error: string }> {
   const error = denied(password);
-  return error ? { error } : { config: readConfig() };
+  return error ? { error } : { config: await readConfig() };
 }
 
 /** Saves the wheel. Returns an error message, or null when saved. */
@@ -37,6 +37,6 @@ export async function save(config: Config, password: string): Promise<string | n
   if (prizes.some((p) => p.lines.length > MAX_LINES)) return `Use at most ${MAX_LINES} detail lines per option.`;
   if (prizes.every((p) => p.rare)) return "At least one option must be available on normal spins.";
 
-  writeConfig({ entryFee: clean(config.entryFee, 10), prizes });
+  await writeConfig({ entryFee: clean(config.entryFee, 10), prizes });
   return null;
 }
